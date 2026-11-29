@@ -87,6 +87,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/registry/rest"
 	genericapiserver "k8s.io/apiserver/pkg/server"
 	"k8s.io/client-go/kubernetes"
@@ -283,12 +284,23 @@ func (c completedConfig) New(ctx context.Context) (*UIServer, error) {
 	}
 
 	if c.ExtraConfig.Token != "" {
+		// A failing platform API must not stop the manager: it would take the aggregated APIs down with it.
 		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-			md, err := bc.Identify(cid)
-			if err != nil {
-				return err
+			err := wait.PollUntilContextCancel(ctx, time.Minute, true, func(ctx context.Context) (bool, error) {
+				md, err := bc.Identify(cid)
+				if err == nil {
+					err = clustermeta.UpsertClusterMetadata(mgr.GetClient(), md)
+				}
+				if err != nil {
+					klog.ErrorS(err, "failed to upsert cluster metadata, will retry", "configmap", metav1.NamespacePublic+"/"+kmapi.AceInfoConfigMapName)
+					return false, nil
+				}
+				return true, nil
+			})
+			if ctx.Err() != nil {
+				return nil
 			}
-			return clustermeta.UpsertClusterMetadata(mgr.GetClient(), md)
+			return err
 		})); err != nil {
 			setupLog.Error(err, fmt.Sprintf("unable to upsert cluster metadata into configmap %s/%s", metav1.NamespacePublic, kmapi.AceInfoConfigMapName))
 			os.Exit(1)
