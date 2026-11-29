@@ -97,19 +97,86 @@ func NewClient(baseURL, token string, caCert []byte, kc client.Reader) (*Client,
 }
 
 func (c *Client) Identify(clusterUID string) (*kmapi.ClusterMetadata, error) {
+	md, err := c.identifyV2(clusterUID)
+	// A platform without the v2 API answers 404; one in IAM v2_only mode has no v1 route.
+	if apierrors.IsNotFound(err) {
+		md, err = c.identifyV1(clusterUID)
+	}
+	return md, err
+}
+
+const getClusterIdentityProcedure = "api/v2/akp.cluster.v2.ClusterService/GetClusterIdentity"
+
+type clusterIdentityV2 struct {
+	Identity struct {
+		UID                  string `json:"uid"`
+		Name                 string `json:"name"`
+		DisplayName          string `json:"displayName"`
+		Provider             string `json:"provider"`
+		OwnerID              string `json:"ownerId"`
+		OwnerType            string `json:"ownerType"`
+		ManagerID            string `json:"managerId"`
+		HubClusterID         string `json:"hubClusterId"`
+		CloudServiceAuthMode string `json:"cloudServiceAuthMode"`
+		License              *struct {
+			Distributor string `json:"distributor"`
+			Endpoint    string `json:"endpoint"`
+			OrgID       string `json:"orgId"`
+		} `json:"license"`
+	} `json:"identity"`
+}
+
+func (c *Client) identifyV2(clusterUID string) (*kmapi.ClusterMetadata, error) {
 	u, err := info.APIServerAddress(c.baseURL)
 	if err != nil {
 		return nil, err
 	}
 	apiEndpoint := u.String()
-	u.Path = path.Join(u.Path, "api/v1/clustersv2/identity", clusterUID)
+	u.Path = path.Join(u.Path, getClusterIdentityProcedure)
 
-	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	data, err := json.Marshal(map[string]string{"clusterUid": clusterUID})
 	if err != nil {
 		return nil, err
 	}
+	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.do(req, http.MethodPost, identityapi.ResourceClusterIdentities)
+	if err != nil {
+		return nil, err
+	}
+
+	var out clusterIdentityV2
+	if err = json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	id := out.Identity
+	md := kmapi.ClusterMetadata{
+		UID:                  id.UID,
+		Name:                 id.Name,
+		DisplayName:          id.DisplayName,
+		Provider:             kmapi.HostingProvider(id.Provider),
+		OwnerID:              id.OwnerID,
+		OwnerType:            id.OwnerType,
+		APIEndpoint:          apiEndpoint,
+		CABundle:             string(c.caCert),
+		ManagerID:            id.ManagerID,
+		HubClusterID:         id.HubClusterID,
+		CloudServiceAuthMode: id.CloudServiceAuthMode,
+	}
+	if l := id.License; l != nil {
+		md.License = &kmapi.LicenseInfo{
+			Distributor: kmapi.LicenseDistributor(l.Distributor),
+			Endpoint:    l.Endpoint,
+			OrgID:       l.OrgID,
+		}
+	}
+	return &md, nil
+}
+
+func (c *Client) do(req *http.Request, method, resource string) ([]byte, error) {
 	req.Header.Set("Content-Type", "application/json")
-	// add authorization header to the req
 	if c.token != "" {
 		req.Header.Add("Authorization", "Bearer "+c.token)
 	}
@@ -135,18 +202,37 @@ func (c *Client) Identify(clusterUID string) (*kmapi.ClusterMetadata, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	if resp.StatusCode != http.StatusOK {
 		return nil, apierrors.NewGenericServerResponse(
 			resp.StatusCode,
-			http.MethodGet,
-			schema.GroupResource{Group: identityapi.GroupName, Resource: identityapi.ResourceClusterIdentities},
+			method,
+			schema.GroupResource{Group: identityapi.GroupName, Resource: resource},
 			"",
 			string(body),
 			0,
 			false,
 		)
 	}
+	return body, nil
+}
+
+func (c *Client) identifyV1(clusterUID string) (*kmapi.ClusterMetadata, error) {
+	u, err := info.APIServerAddress(c.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	apiEndpoint := u.String()
+	u.Path = path.Join(u.Path, "api/v1/clustersv2/identity", clusterUID)
+
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.do(req, http.MethodGet, identityapi.ResourceClusterIdentities)
+	if err != nil {
+		return nil, err
+	}
+
 	var md kmapi.ClusterMetadata
 	err = json.Unmarshal(body, &md)
 	if err != nil {
@@ -160,56 +246,76 @@ func (c *Client) Identify(clusterUID string) (*kmapi.ClusterMetadata, error) {
 }
 
 func (c *Client) GetToken() (*identityapi.InboxTokenRequestResponse, error) {
-	u, err := info.APIServerAddress(c.baseURL)
-	if err != nil {
-		return nil, err
-	}
-
 	id, err := c.GetIdentity()
 	if err != nil {
 		return nil, err
 	}
 
-	u.Path = path.Join(u.Path, "api/v1/agent", id.Status.Name, id.Status.UID, "token")
+	resp, err := c.tokenV2(id.Status.Name, id.Status.UID)
+	if apierrors.IsNotFound(err) {
+		resp, err = c.tokenV1(id.Status.Name, id.Status.UID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	resp.CABundle = string(c.caCert)
+	return resp, nil
+}
+
+const issueAgentTokenProcedure = "api/v2/akp.inbox.v2.AgentService/IssueAgentToken"
+
+type issueAgentTokenV2 struct {
+	AgentJWTToken string `json:"agentJwtToken"`
+}
+
+func (c *Client) tokenV2(clusterName, clusterUID string) (*identityapi.InboxTokenRequestResponse, error) {
+	u, err := info.APIServerAddress(c.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = path.Join(u.Path, issueAgentTokenProcedure)
+
+	data, err := json.Marshal(map[string]string{"clusterName": clusterName, "clusterUid": clusterUID})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.do(req, http.MethodPost, identityapi.ResourceInboxTokenRequests)
+	if err != nil {
+		return nil, err
+	}
+
+	var out issueAgentTokenV2
+	if err = json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	return &identityapi.InboxTokenRequestResponse{AgentJWTToken: out.AgentJWTToken}, nil
+}
+
+func (c *Client) tokenV1(clusterName, clusterUID string) (*identityapi.InboxTokenRequestResponse, error) {
+	u, err := info.APIServerAddress(c.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = path.Join(u.Path, "api/v1/agent", clusterName, clusterUID, "token")
 
 	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	// add authorization header to the req
-	if c.token != "" {
-		req.Header.Add("Authorization", "Bearer "+c.token)
-	}
-	if klog.V(8).Enabled() {
-		command, _ := http2curl.GetCurlCommand(req)
-		klog.V(8).Infoln(command.String())
-	}
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		var ce *tls.CertificateVerificationError
-		if errors.As(err, &ce) {
-			klog.ErrorS(err, "UnverifiedCertificates")
-			for _, cert := range ce.UnverifiedCertificates {
-				klog.Errorln(string(encodeCertPEM(cert)))
-			}
-		}
-		return nil, err
-	}
-	defer resp.Body.Close() // nolint:errcheck
-	body, err := io.ReadAll(resp.Body)
+	body, err := c.do(req, http.MethodGet, identityapi.ResourceInboxTokenRequests)
 	if err != nil {
 		return nil, err
 	}
 
-	tokenResponse := &identityapi.InboxTokenRequestResponse{}
-	if err = json.Unmarshal(body, tokenResponse); err != nil {
+	out := &identityapi.InboxTokenRequestResponse{}
+	if err = json.Unmarshal(body, out); err != nil {
 		return nil, err
 	}
-	tokenResponse.CABundle = string(c.caCert)
-
-	return tokenResponse, nil
+	return out, nil
 }
 
 // auditRegisterOptions mirrors the payload accepted by the appscode register
@@ -235,7 +341,7 @@ func (c *Client) GetAuditToken(features string, license []byte) (*identityapi.Au
 }
 
 // GetAuditTokenForCluster posts the supplied license to the appscode
-// Register endpoint (api/v1/register) and returns the issued NATS
+// Register endpoint (v2 RegisterLicensedUser, else api/v1/register) and returns the issued NATS
 // subject/server/credential. It does not touch c.kc, so it is safe to call
 // on a Client constructed without one.
 func (c *Client) GetAuditTokenForCluster(clusterUID, features string, license []byte) (*identityapi.AuditTokenRequestResponse, error) {
@@ -243,13 +349,77 @@ func (c *Client) GetAuditTokenForCluster(clusterUID, features string, license []
 		features = info.ProductName
 	}
 
-	opts := auditRegisterOptions{
+	resp, err := c.auditTokenV2(clusterUID, features, license)
+	if apierrors.IsNotFound(err) {
+		resp, err = c.auditTokenV1(clusterUID, features, license)
+	}
+	return resp, err
+}
+
+const registerLicensedUserProcedure = "api/v2/akp.contract.v2.LicenseService/RegisterLicensedUser"
+
+type registerLicensedUserV2Request struct {
+	Cluster  string   `json:"cluster"`
+	Features []string `json:"features"`
+	License  []byte   `json:"license"`
+	CACert   []byte   `json:"caCert"`
+}
+
+type registerLicensedUserV2Response struct {
+	NatsSubject string   `json:"natsSubject"`
+	NatsServers []string `json:"natsServers"`
+	Credential  []byte   `json:"credential"`
+}
+
+func (c *Client) auditTokenV2(clusterUID, features string, license []byte) (*identityapi.AuditTokenRequestResponse, error) {
+	u, err := info.APIServerAddress(c.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = path.Join(u.Path, registerLicensedUserProcedure)
+
+	data, err := json.Marshal(registerLicensedUserV2Request{
+		Cluster:  clusterUID,
+		Features: info.ParseFeatures(features),
+		License:  license,
+		CACert:   []byte(info.LicenseCA),
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.do(req, http.MethodPost, identityapi.ResourceAuditTokenRequests)
+	if err != nil {
+		return nil, err
+	}
+
+	var out registerLicensedUserV2Response
+	if err = json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	// v1's natsServer was the first of the addresses v2 returns as natsServers.
+	if len(out.NatsServers) == 0 {
+		return nil, errors.New("RegisterLicensedUser returned no NATS servers")
+	}
+	return &identityapi.AuditTokenRequestResponse{
+		NatsConfig: identityapi.NatsConfig{
+			Subject: out.NatsSubject,
+			Server:  out.NatsServers[0],
+		},
+		Credential: out.Credential,
+	}, nil
+}
+
+func (c *Client) auditTokenV1(clusterUID, features string, license []byte) (*identityapi.AuditTokenRequestResponse, error) {
+	data, err := json.Marshal(auditRegisterOptions{
 		ClusterUID: clusterUID,
 		Features:   features,
 		CACert:     []byte(info.LicenseCA),
 		License:    license,
-	}
-	data, err := json.Marshal(opts)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -258,47 +428,13 @@ func (c *Client) GetAuditTokenForCluster(clusterUID, features string, license []
 	if err != nil {
 		return nil, err
 	}
-
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.token != "" {
-		req.Header.Add("Authorization", "Bearer "+c.token)
-	}
-	if klog.V(8).Enabled() {
-		command, _ := http2curl.GetCurlCommand(req)
-		klog.V(8).Infoln(command.String())
-	}
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		var ce *tls.CertificateVerificationError
-		if errors.As(err, &ce) {
-			klog.ErrorS(err, "UnverifiedCertificates")
-			for _, cert := range ce.UnverifiedCertificates {
-				klog.Errorln(string(encodeCertPEM(cert)))
-			}
-		}
-		return nil, err
-	}
-	defer resp.Body.Close() // nolint:errcheck
-
-	body, err := io.ReadAll(resp.Body)
+	body, err := c.do(req, http.MethodPost, identityapi.ResourceAuditTokenRequests)
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, apierrors.NewGenericServerResponse(
-			resp.StatusCode,
-			http.MethodPost,
-			schema.GroupResource{Group: identityapi.GroupName, Resource: identityapi.ResourceAuditTokenRequests},
-			"",
-			string(body),
-			0,
-			false,
-		)
 	}
 
 	out := &identityapi.AuditTokenRequestResponse{}
