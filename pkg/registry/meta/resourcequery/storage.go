@@ -30,10 +30,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 	kmapi "kmodules.xyz/client-go/api/v1"
 	rsapi "kmodules.xyz/resource-metadata/apis/meta/v1alpha1"
+	sharedapi "kmodules.xyz/resource-metadata/apis/shared"
 	"kmodules.xyz/resource-metadata/pkg/tableconvertor"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -83,6 +86,15 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 	}
 	req := in.Request
 
+	// ResourceQuery returns caller-chosen objects. Read as the server (cache-backed) but
+	// authorize every object against the caller, so it cannot see what it could not get itself.
+	u, ok := request.UserFrom(ctx)
+	if !ok {
+		return nil, apierrors.NewBadRequest("missing user info")
+	}
+	utx := graph.NewUserContext(ctx)
+	cc := graph.NewAuthorizedClient(r.kc, r.a, u)
+
 	rid, err := kmapi.ExtractResourceID(r.kc.RESTMapper(), req.Source.Resource)
 	if err != nil {
 		return nil, err
@@ -92,7 +104,7 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 	if req.Source.Selector == nil {
 		var out unstructured.Unstructured
 		out.SetGroupVersionKind(gvk)
-		err := r.kc.Get(context.TODO(), client.ObjectKey{Namespace: req.Source.Namespace, Name: req.Source.Name}, &out)
+		err := cc.Get(context.TODO(), client.ObjectKey{Namespace: req.Source.Namespace, Name: req.Source.Name}, &out)
 		if err != nil {
 			return nil, err
 		}
@@ -106,9 +118,16 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 			src := kmapi.NewObjectID(&out)
 
 			if req.OutputFormat == rsapi.OutputFormatRef {
-				_, refs, err := graph.ExecRawQuery(graph.NewUserContext(ctx), r.kc, src.OID(), *req.Target)
+				rid2, refs, err := graph.ExecRawQuery(utx, cc, src.OID(), *req.Target)
 				if err != nil {
 					return nil, err
+				}
+				if req.Target.Query.Type == sharedapi.GraphQLQuery {
+					// Graph refs are not read through cc, so drop the ones the caller cannot get.
+					refs, err = r.filterRefs(ctx, u, rid2, refs)
+					if err != nil {
+						return nil, err
+					}
 				}
 				data, err := json.Marshal(refs)
 				if err != nil {
@@ -116,7 +135,7 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 				}
 				in.Response = &runtime.RawExtension{Raw: data}
 			} else {
-				rid2, items, err := graph.ExecQuery(graph.NewUserContext(ctx), r.kc, src.OID(), *req.Target)
+				rid2, items, err := graph.ExecQuery(utx, cc, src.OID(), *req.Target)
 				if err != nil {
 					return nil, err
 				}
@@ -139,7 +158,7 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 		}
 		var out unstructured.UnstructuredList
 		out.SetGroupVersionKind(gvk)
-		err = r.kc.List(context.TODO(), &out, &opts)
+		err = cc.List(context.TODO(), &out, &opts)
 		if err != nil {
 			return nil, err
 		}
@@ -156,6 +175,21 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 	}
 
 	return in, nil
+}
+
+func (r *Storage) filterRefs(ctx context.Context, u user.Info, rid *kmapi.ResourceID, refs []kmapi.ObjectReference) ([]kmapi.ObjectReference, error) {
+	gk := schema.GroupKind{Group: rid.Group, Kind: rid.Kind}
+	kept := refs[:0]
+	for _, ref := range refs {
+		allowed, _, err := graph.CanAccess(ctx, r.a, u, r.kc.RESTMapper(), "get", gk, ref.Namespace, ref.Name)
+		if err != nil {
+			return nil, apierrors.NewInternalError(err)
+		}
+		if allowed {
+			kept = append(kept, ref)
+		}
+	}
+	return kept, nil
 }
 
 func (r *Storage) toOutput(rid *kmapi.ResourceID, src runtime.Object, f rsapi.OutputFormat) (*runtime.RawExtension, error) {

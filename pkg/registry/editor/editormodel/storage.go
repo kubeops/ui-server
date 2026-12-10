@@ -22,14 +22,17 @@ import (
 	"fmt"
 	"strings"
 
+	"kubeops.dev/ui-server/pkg/graph"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	apirequest "k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
-	restclient "k8s.io/client-go/rest"
 	editorapi "kmodules.xyz/resource-metadata/apis/editor/v1alpha1"
 	"kubepack.dev/lib-app/pkg/editor"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,9 +40,8 @@ import (
 )
 
 type Storage struct {
-	cfg    *restclient.Config
-	scheme *runtime.Scheme
-	mapper meta.RESTMapper
+	kc client.Client
+	a  authorizer.Authorizer
 }
 
 var (
@@ -50,8 +52,10 @@ var (
 	_ rest.SingularNameProvider     = &Storage{}
 )
 
-func NewStorage(cfg *restclient.Config, scheme *runtime.Scheme, mapper meta.RESTMapper) *Storage {
-	return &Storage{cfg: cfg, scheme: scheme, mapper: mapper}
+// NewStorage takes an uncached server client: b3 may create the AppRelease right
+// before calling, so the reads must not lag behind an informer cache.
+func NewStorage(kc client.Client, a authorizer.Authorizer) *Storage {
+	return &Storage{kc: kc, a: a}
 }
 
 func (r *Storage) GroupVersionKind(_ schema.GroupVersion) schema.GroupVersionKind {
@@ -72,53 +76,31 @@ func (r *Storage) New() runtime.Object {
 
 func (r *Storage) Destroy() {}
 
-// callerClient returns a controller-runtime client that impersonates the API
-// caller, so the in-cluster reads done while reconstructing the editor model are
-// authorized against the caller's own RBAC.
-func (r *Storage) callerClient(ctx context.Context) (client.Client, error) {
-	user, ok := apirequest.UserFrom(ctx)
-	if !ok {
-		return nil, apierrors.NewBadRequest("missing user info in request context")
-	}
-	cfg := restclient.CopyConfig(r.cfg)
-	cfg.Impersonate = restclient.ImpersonationConfig{
-		UserName: user.GetName(),
-		UID:      user.GetUID(),
-		Groups:   user.GetGroups(),
-		Extra:    impersonableExtra(user.GetExtra()),
-	}
-	return client.New(cfg, client.Options{Scheme: r.scheme, Mapper: r.mapper})
-}
-
-// aceExtraPrefix is the only extra-key namespace kube-ui-server holds
-// `impersonate` on `userextras/<key>` for.
-const aceExtraPrefix = "ace.appscode.com/"
-
-// impersonableExtra keeps only the ACE extras. Every other extra key is provider
-// bookkeeping the apiserver or the platform injected -- Rancher's principalid,
-// EKS' arn, the reserved authentication.kubernetes.io/* keys -- and impersonating
-// any of them needs a userextras/<key> RBAC grant kube-ui-server does not hold,
-// which would fail the whole request in impersonation authorization. They carry
-// no identity for RBAC, which ignores extras.
-func impersonableExtra(in map[string][]string) map[string][]string {
-	out := make(map[string][]string, len(in))
-	for k, v := range in {
-		if strings.HasPrefix(k, aceExtraPrefix) {
-			out[k] = v
+// canListComponents requires list on every component kind in the release namespace, as
+// a list run as the caller would. The authorized client then also drops the items the
+// caller cannot get, so the model never holds an object the caller could not read.
+func (r *Storage) canListComponents(ctx context.Context, u user.Info, app *driversapi.AppRelease) error {
+	for _, c := range app.Spec.Components {
+		gk := schema.GroupKind{Group: c.Group, Kind: c.Kind}
+		allowed, gr, err := graph.CanAccess(ctx, r.a, u, r.kc.RESTMapper(), "list", gk, app.Namespace, "")
+		if meta.IsNoMatchError(err) {
+			continue // CRD not installed; the editor skips it too
+		} else if err != nil {
+			return apierrors.NewInternalError(err)
+		}
+		if !allowed {
+			return apierrors.NewForbidden(gr, "", fmt.Errorf("user %q cannot list %s in namespace %q", u.GetName(), gr, app.Namespace))
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return nil
 }
 
 // Create reconstructs the editor model for an existing installation from the
 // chart values supplied in the request. The caller (b3) is responsible for the
 // slow parts -- pulling the chart (getChart) and creating the AppRelease if
 // missing -- so this method only performs fast in-cluster reads and stays within
-// the aggregated apiserver request budget. Those reads run as the caller via
-// impersonation, so they are authorized against the caller's own RBAC.
+// the aggregated apiserver request budget. Those reads run as the server but are
+// authorized for the caller, so the caller gets only what its own RBAC allows.
 func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.ValidateObjectFunc, _ *metav1.CreateOptions) (runtime.Object, error) {
 	in, ok := obj.(*editorapi.EditorModel)
 	if !ok {
@@ -136,13 +118,17 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 		}
 	}
 
-	kc, err := r.callerClient(ctx)
-	if err != nil {
-		return nil, err
+	u, ok := apirequest.UserFrom(ctx)
+	if !ok {
+		return nil, apierrors.NewBadRequest("missing user info in request context")
 	}
+	kc := graph.NewAuthorizedClient(r.kc, r.a, u)
 
 	var app driversapi.AppRelease
 	if err := kc.Get(ctx, client.ObjectKey{Namespace: md.Release.Namespace, Name: md.Release.Name}, &app); err != nil {
+		return nil, err
+	}
+	if err := r.canListComponents(ctx, u, &app); err != nil {
 		return nil, err
 	}
 
