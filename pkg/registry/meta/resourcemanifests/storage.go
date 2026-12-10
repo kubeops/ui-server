@@ -22,10 +22,14 @@ import (
 	"fmt"
 	"strings"
 
+	"kubeops.dev/ui-server/pkg/graph"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/apiserver/pkg/endpoints/request"
 	"k8s.io/apiserver/pkg/registry/rest"
 	kmapi "kmodules.xyz/client-go/api/v1"
 	rsapi "kmodules.xyz/resource-metadata/apis/meta/v1alpha1"
@@ -37,6 +41,7 @@ import (
 
 type Storage struct {
 	kc client.Client
+	a  authorizer.Authorizer
 }
 
 var (
@@ -47,9 +52,10 @@ var (
 	_ rest.SingularNameProvider     = &Storage{}
 )
 
-func NewStorage(kc client.Client) *Storage {
+func NewStorage(kc client.Client, a authorizer.Authorizer) *Storage {
 	return &Storage{
 		kc: kc,
+		a:  a,
 	}
 }
 
@@ -87,6 +93,15 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, createValidati
 		return nil, apierrors.NewBadRequest("missing apirequest")
 	}
 
+	// The AppRelease and its components are read as the server but authorized for the caller,
+	// so the response holds only objects the caller could get itself. The chart is still
+	// pulled with the server client.
+	u, ok := request.UserFrom(ctx)
+	if !ok {
+		return nil, apierrors.NewBadRequest("missing user info")
+	}
+	cc := graph.NewAuthorizedClient(r.kc, r.a, u)
+
 	reg := NewRegistry(r.kc)
 	metadata := releasesapi.ModelMetadata{Metadata: releasesapi.Metadata{
 		Resource: kmapi.ResourceID{
@@ -99,7 +114,7 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, createValidati
 			Namespace: manifests.Request.Namespace,
 		},
 	}}
-	tpl, err := editor.LoadResourceEditorModel(r.kc, reg, metadata)
+	tpl, err := editor.LoadResourceEditorModel(cc, reg, metadata)
 	if err != nil {
 		return nil, err
 	}
