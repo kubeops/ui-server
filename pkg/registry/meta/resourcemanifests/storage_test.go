@@ -152,8 +152,9 @@ func manifestsRequest() *rsapi.ResourceManifests {
 
 func objectNames(t *testing.T, out runtime.Object) []string {
 	t.Helper()
-	names := []string{}
-	for oid := range out.(*rsapi.ResourceManifests).Response.Objects {
+	objects := out.(*rsapi.ResourceManifests).Response.Objects
+	names := make([]string, 0, len(objects))
+	for oid := range objects {
 		id, err := kmapi.ParseObjectID(kmapi.OID(oid))
 		if err != nil {
 			t.Fatal(err)
