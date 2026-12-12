@@ -126,8 +126,9 @@ func request() *editorapi.EditorModel {
 }
 
 func resourceKeys(out runtime.Object) []string {
-	keys := []string{}
-	for _, res := range out.(*editorapi.EditorModel).Response.Resources {
+	resources := out.(*editorapi.EditorModel).Response.Resources
+	keys := make([]string, 0, len(resources))
+	for _, res := range resources {
 		keys = append(keys, res.Key)
 	}
 	sort.Strings(keys)
