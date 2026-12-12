@@ -54,6 +54,9 @@ var (
 	_ rest.SingularNameProvider     = &Storage{}
 )
 
+// execRawQuery is a seam for tests: the graph it queries is process-global.
+var execRawQuery = graph.ExecRawQuery
+
 func NewStorage(kc client.Client, a authorizer.Authorizer) *Storage {
 	return &Storage{
 		kc: kc,
@@ -104,7 +107,7 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 	if req.Source.Selector == nil {
 		var out unstructured.Unstructured
 		out.SetGroupVersionKind(gvk)
-		err := cc.Get(context.TODO(), client.ObjectKey{Namespace: req.Source.Namespace, Name: req.Source.Name}, &out)
+		err := cc.Get(ctx, client.ObjectKey{Namespace: req.Source.Namespace, Name: req.Source.Name}, &out)
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +121,7 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 			src := kmapi.NewObjectID(&out)
 
 			if req.OutputFormat == rsapi.OutputFormatRef {
-				rid2, refs, err := graph.ExecRawQuery(utx, cc, src.OID(), *req.Target)
+				rid2, refs, err := execRawQuery(utx, cc, src.OID(), *req.Target)
 				if err != nil {
 					return nil, err
 				}
@@ -158,7 +161,7 @@ func (r *Storage) Create(ctx context.Context, obj runtime.Object, _ rest.Validat
 		}
 		var out unstructured.UnstructuredList
 		out.SetGroupVersionKind(gvk)
-		err = cc.List(context.TODO(), &out, &opts)
+		err = cc.List(ctx, &out, &opts)
 		if err != nil {
 			return nil, err
 		}

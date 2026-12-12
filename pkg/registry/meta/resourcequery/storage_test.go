@@ -18,6 +18,7 @@ package resourcequery
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	core "k8s.io/api/core/v1"
@@ -32,6 +33,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	kmapi "kmodules.xyz/client-go/api/v1"
 	rsapi "kmodules.xyz/resource-metadata/apis/meta/v1alpha1"
+	sharedapi "kmodules.xyz/resource-metadata/apis/shared"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -158,5 +160,37 @@ func TestFilterRefsKeepsOnlyAllowed(t *testing.T) {
 	}
 	if len(kept) != 1 || kept[0].Name != "visible" {
 		t.Errorf("expected only [visible], got %v", kept)
+	}
+}
+
+// Create must filter the refs a GraphQL target query returns, since they are not read
+// through the authorized client.
+func TestCreateGraphQLRefsKeepsOnlyAllowed(t *testing.T) {
+	orig := execRawQuery
+	defer func() { execRawQuery = orig }()
+	execRawQuery = func(_ context.Context, _ client.Client, _ kmapi.OID, _ sharedapi.ResourceLocator) (*kmapi.ResourceID, []kmapi.ObjectReference, error) {
+		return &kmapi.ResourceID{Version: "v1", Kind: "Secret"},
+			[]kmapi.ObjectReference{{Namespace: "demo", Name: "hidden"}, {Namespace: "demo", Name: "visible"}}, nil
+	}
+
+	fa := &fakeAuthorizer{allow: map[string]bool{"db-auth": true, "visible": true}}
+	r := NewStorage(newClient(secret("db-auth")), fa)
+
+	in := query(rsapi.SourceInfo{Resource: secretID, Namespace: "demo", Name: "db-auth"})
+	in.Request.OutputFormat = rsapi.OutputFormatRef
+	in.Request.Target = &sharedapi.ResourceLocator{
+		Ref:   metav1.GroupKind{Kind: "Secret"},
+		Query: sharedapi.ResourceQuery{Type: sharedapi.GraphQLQuery, ByLabel: kmapi.EdgeLabelOffshoot},
+	}
+	out, err := r.Create(ctxWithUser(), in, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var refs []kmapi.ObjectReference
+	if err := json.Unmarshal(out.(*rsapi.ResourceQuery).Response.Raw, &refs); err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].Name != "visible" {
+		t.Errorf("expected only [visible], got %v", refs)
 	}
 }
