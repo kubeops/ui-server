@@ -191,3 +191,23 @@ func TestCreateMissingUserIsBadRequest(t *testing.T) {
 		t.Fatalf("expected BadRequest for missing user, got %v", err)
 	}
 }
+
+// With list but not get on Secrets, the authorized client drops the Secret from the model.
+func TestCreateDropsComponentsCallerCannotGet(t *testing.T) {
+	fa := &fakeAuthorizer{allow: map[string]bool{
+		"get/appreleases": true, "list/configmaps": true, "get/configmaps": true, "list/secrets": true,
+	}}
+	r := NewStorage(newClient(t), fa)
+
+	out, err := r.Create(ctxWithUser(), request(), nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	cmKey, err := editor.ResourceKey("v1", "ConfigMap", release, "demo-config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resourceKeys(out); len(got) != 1 || got[0] != cmKey {
+		t.Errorf("expected only [%s], got %v", cmKey, got)
+	}
+}
