@@ -63,6 +63,11 @@ func CanAccess(ctx context.Context, authz authorizer.Authorizer, u user.Info, ma
 		return false, schema.GroupResource{Group: gk.Group, Resource: gk.Kind}, err
 	}
 	gr := mapping.Resource.GroupResource()
+	if mapping.Scope.Name() == meta.RESTScopeNameRoot {
+		// A cluster-scoped object has no namespace; keep a caller-supplied one out of the
+		// check, or a namespaced Role would authorize it.
+		namespace = ""
+	}
 	attrs := authorizer.AttributesRecord{
 		User:            u,
 		Verb:            verb,
