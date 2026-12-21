@@ -30,12 +30,12 @@ require (
 	gomodules.xyz/sets v0.2.1
 	gomodules.xyz/sync v0.1.0
 	gomodules.xyz/x v0.0.18
-	k8s.io/api v0.34.3
-	k8s.io/apiextensions-apiserver v0.34.3
-	k8s.io/apimachinery v0.34.3
-	k8s.io/apiserver v0.34.3
-	k8s.io/client-go v0.34.3
-	k8s.io/component-base v0.34.3
+	k8s.io/api v0.34.8
+	k8s.io/apiextensions-apiserver v0.34.8
+	k8s.io/apimachinery v0.34.8
+	k8s.io/apiserver v0.34.8
+	k8s.io/client-go v0.34.8
+	k8s.io/component-base v0.34.8
 	k8s.io/klog/v2 v2.130.1
 	k8s.io/kube-openapi v0.0.0-20250910181357-589584f1c912
 	k8s.io/kube-state-metrics/v2 v2.12.0
@@ -47,7 +47,7 @@ require (
 	kmodules.xyz/go-containerregistry v0.0.15
 	kmodules.xyz/monitoring-agent-api v0.34.3
 	kmodules.xyz/offshoot-api v0.34.0
-	kmodules.xyz/resource-metadata v0.52.2-0.20261215104505-c913229acc8b
+	kmodules.xyz/resource-metadata v0.52.2-0.20261219081939-8e2bc7c1ca73
 	kmodules.xyz/resource-metrics v0.34.4-0.20260626131047-afdc9726717d
 	kmodules.xyz/resource-metrics/utils v0.34.1-0.20260622121456-42ed2b0a80a4
 	kmodules.xyz/sets v0.29.0
@@ -57,7 +57,7 @@ require (
 	kubepack.dev/lib-helm v0.34.2-0.20260820072249-c28c17ee524f
 	open-cluster-management.io/api v1.2.0
 	sigs.k8s.io/cli-utils v0.37.2
-	sigs.k8s.io/controller-runtime v0.22.4
+	sigs.k8s.io/controller-runtime v0.22.5
 	sigs.k8s.io/gateway-api v1.4.1
 	sigs.k8s.io/randfill v1.0.0
 	sigs.k8s.io/yaml v1.6.0
@@ -229,7 +229,7 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/mwitkow/go-conntrack v0.0.0-20190716064945-2f068394615f // indirect
 	github.com/mxk/go-flowrate v0.0.0-20140419014527-cca7078d478f // indirect
-	github.com/onsi/gomega v1.38.2 // indirect
+	github.com/onsi/gomega v1.38.3 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	github.com/peterbourgon/diskv v2.0.1+incompatible // indirect
@@ -314,11 +314,11 @@ require (
 	helm.sh/helm/v3 v3.19.5 // indirect
 	k8s.io/cli-runtime v0.34.3 // indirect
 	k8s.io/component-helpers v0.34.3 // indirect
-	k8s.io/kms v0.34.3 // indirect
+	k8s.io/kms v0.34.8 // indirect
 	k8s.io/kube-aggregator v0.34.3 // indirect
 	k8s.io/kubectl v0.34.3 // indirect
 	kmodules.xyz/apply v0.34.0 // indirect
-	kubeops.dev/external-dns-operator v0.3.1-0.20260409053434-d3838ac10fdf // indirect
+	kubeops.dev/external-dns-operator v0.4.0 // indirect
 	kubepack.dev/kubepack v0.34.0 // indirect
 	kubevault.dev/apimachinery v0.24.0 // indirect
 	moul.io/http2curl/v2 v2.3.1-0.20221024080105-10c404f653f7 // indirect
