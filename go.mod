@@ -47,7 +47,7 @@ require (
 	kmodules.xyz/go-containerregistry v0.0.15
 	kmodules.xyz/monitoring-agent-api v0.34.3
 	kmodules.xyz/offshoot-api v0.34.0
-	kmodules.xyz/resource-metadata v0.52.2-0.20261219081939-8e2bc7c1ca73
+	kmodules.xyz/resource-metadata v0.52.2-0.20261223163244-6e22efb38b13
 	kmodules.xyz/resource-metrics v0.34.4-0.20260626131047-afdc9726717d
 	kmodules.xyz/resource-metrics/utils v0.34.1-0.20260622121456-42ed2b0a80a4
 	kmodules.xyz/sets v0.29.0
@@ -318,7 +318,7 @@ require (
 	k8s.io/kube-aggregator v0.34.3 // indirect
 	k8s.io/kubectl v0.34.3 // indirect
 	kmodules.xyz/apply v0.34.0 // indirect
-	kubeops.dev/external-dns-operator v0.4.0 // indirect
+	kubeops.dev/external-dns-operator v0.4.1-0.20261224042259-727d660001fd // indirect
 	kubepack.dev/kubepack v0.34.0 // indirect
 	kubevault.dev/apimachinery v0.24.0 // indirect
 	moul.io/http2curl/v2 v2.3.1-0.20221024080105-10c404f653f7 // indirect

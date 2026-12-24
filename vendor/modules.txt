@@ -2639,7 +2639,7 @@ kmodules.xyz/monitoring-agent-api/client
 ## explicit; go 1.24.0
 kmodules.xyz/offshoot-api/api/v1
 kmodules.xyz/offshoot-api/api/v2
-# kmodules.xyz/resource-metadata v0.52.2-0.20261219081939-8e2bc7c1ca73
+# kmodules.xyz/resource-metadata v0.52.2-0.20261223163244-6e22efb38b13
 ## explicit; go 1.26.0
 kmodules.xyz/resource-metadata/apis/core/install
 kmodules.xyz/resource-metadata/apis/core/v1alpha1
@@ -2692,7 +2692,7 @@ kmodules.xyz/resource-metrics/utils
 # kmodules.xyz/sets v0.29.0
 ## explicit; go 1.21.5
 kmodules.xyz/sets
-# kubeops.dev/external-dns-operator v0.4.0
+# kubeops.dev/external-dns-operator v0.4.1-0.20261224042259-727d660001fd
 ## explicit; go 1.25.0
 kubeops.dev/external-dns-operator/apis/external
 kubeops.dev/external-dns-operator/apis/external/v1alpha1
